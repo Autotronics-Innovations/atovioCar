@@ -1123,18 +1123,41 @@ int main(void) {
             eeprom_update_dword((uint32_t *)EEPROM_ADDR_FILTER, filter_mins);
         }
 
-        /* ------ TEST MODE: cycle display values without sensor ------ */
-        {
-            static uint8_t   test_idx    = 0;
-            static uint32_t  test_last   = 0;
-            static const uint16_t test_vals[] = {123, 234, 345, 456, 567, 678, 789};
-            if (now - test_last >= 2000UL) {
-                test_last = now;
-                cli();
-                disp_aqi   = test_vals[test_idx];
-                disp_state = DISP_AQI;
-                sei();
-                if (++test_idx >= 7) test_idx = 0;
+        /* ------ Sensor packet ------ */
+        if (read_packet()) {
+            uint16_t pm_raw = (uint16_t)(pkt[0] & 0x7F) * 128 + (pkt[1] & 0x7F);
+            uint32_t pm10_32 = (uint32_t)pm_raw * K_FACTOR * cal_factor / 1000UL;
+            uint16_t pm10    = (pm10_32 > 65535UL) ? 65535u : (uint16_t)pm10_32;
+
+            int16_t aqi_new = calc_aqi(pm10);
+
+            cur_mult = pgm_read_byte(&AQI_MULT[aqi_cat(aqi_new)]);
+
+            if (first_reading) {
+                aqi_smooth    = (uint16_t)aqi_new << 3;
+                first_reading = false;
+            } else {
+                aqi_smooth -= aqi_smooth >> 3;
+                aqi_smooth += (uint16_t)aqi_new;
+            }
+
+            if (first_update || (now - aqi_window_ms) >= AQI_UPDATE_MS) {
+                first_update  = false;
+                aqi_window_ms = now;
+
+                int16_t aqi = (int16_t)(aqi_smooth >> 3);
+
+                cli(); disp_aqi = (uint16_t)aqi; sei();
+
+                if (fan_ready) {
+                    uint8_t spd = (fan_mode == MODE_AUTO)   ? pgm_read_byte(&FAN_SPD[aqi_cat(aqi)]) :
+                                  (fan_mode == MODE_MANUAL) ? MANUAL_FAN_SPEED                        : 0;
+                    fan_set(spd);
+                }
+
+                if (!rst_confirming) {
+                    update_leds(aqi);
+                }
             }
         }
     }
